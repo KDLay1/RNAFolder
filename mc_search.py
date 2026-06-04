@@ -378,7 +378,7 @@ if __name__ == "__main__":
 
     result = run_mc_search(
         target_structure=target_structure,
-        n_steps=3000,
+        n_steps=10000,
         temperature=0.01,
         gc_min=0.30,
         gc_max=0.75,
