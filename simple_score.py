@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import lru_cache
 
 from simple_ck import (
     SimpleCheckResult,
@@ -87,6 +88,17 @@ def normalize_pair(i: int, j: int) -> tuple[int, int]:
     return j, i
 
 
+@lru_cache(maxsize=256)
+def cached_target_pairs(target_structure: str) -> tuple[tuple[int, int], ...]:
+    """
+    缓存目标结构解析结果。
+
+    target_structure 在一次搜索里通常不变，
+    因此没有必要在每一次打分时都重新解析 dot-bracket。
+    """
+    return tuple(parse_dot_bracket(target_structure))
+
+
 def build_target_pair_set(target_structure: str) -> set[tuple[int, int]]:
     """
     将目标结构中的配对转成集合。
@@ -99,7 +111,7 @@ def build_target_pair_set(target_structure: str) -> set[tuple[int, int]]:
 
     这里统一保证每一对都是 i < j。
     """
-    target_pairs = parse_dot_bracket(target_structure)
+    target_pairs = cached_target_pairs(target_structure)
 
     return {normalize_pair(i, j) for i, j in target_pairs}
 
@@ -130,7 +142,7 @@ def target_pair_type_penalty(
 
     这个量不是真实能量，只是用于区分目标 stem 的粗略质量。
     """
-    target_pairs = parse_dot_bracket(target_structure)
+    target_pairs = cached_target_pairs(target_structure)
 
     if len(target_pairs) == 0:
         return 0.0
@@ -217,6 +229,27 @@ def count_possible_non_target_pairs(
     return count
 
 
+@lru_cache(maxsize=512)
+def count_possible_non_target_pairs_for_structure(
+    sequence_length: int,
+    target_structure: str,
+    min_loop_length: int,
+) -> int:
+    """
+    缓存给定目标结构下的理论非目标配对数量。
+
+    这个数量只由序列长度、目标结构和 min_loop_length 决定，
+    与具体候选序列无关。MC 搜索中反复计算它会浪费时间。
+    """
+    target_pair_set = build_target_pair_set(target_structure)
+
+    return count_possible_non_target_pairs(
+        sequence_length=sequence_length,
+        target_pair_set=target_pair_set,
+        min_loop_length=min_loop_length,
+    )
+
+
 def find_competing_pairs(
     sequence: str,
     target_structure: str,
@@ -268,6 +301,7 @@ def competing_pair_penalty(
     sequence_length: int,
     target_pair_set: set[tuple[int, int]],
     min_loop_length: int,
+    possible_count: int | None = None,
 ) -> float:
     """
     计算非目标潜在配对惩罚。
@@ -276,11 +310,12 @@ def competing_pair_penalty(
 
     为了让不同长度的序列可以比较，这里用理论非目标配对位置数量做归一化。
     """
-    possible_count = count_possible_non_target_pairs(
-        sequence_length=sequence_length,
-        target_pair_set=target_pair_set,
-        min_loop_length=min_loop_length,
-    )
+    if possible_count is None:
+        possible_count = count_possible_non_target_pairs(
+            sequence_length=sequence_length,
+            target_pair_set=target_pair_set,
+            min_loop_length=min_loop_length,
+        )
 
     if possible_count == 0:
         return 0.0
@@ -390,11 +425,18 @@ def simple_score(
         min_loop_length=min_loop_length,
     )
 
+    possible_non_target_pair_count = count_possible_non_target_pairs_for_structure(
+        sequence_length=len(sequence),
+        target_structure=target_structure,
+        min_loop_length=min_loop_length,
+    )
+
     raw_competing_pair_penalty = competing_pair_penalty(
         competing_pairs=competing_pairs,
         sequence_length=len(sequence),
         target_pair_set=target_pair_set,
         min_loop_length=min_loop_length,
+        possible_count=possible_non_target_pair_count,
     )
 
     raw_competing_stack_penalty = competing_stack_penalty(
@@ -445,6 +487,7 @@ def simple_score(
         "raw_gc_outside_penalty": raw_gc_outside_penalty,
         "raw_gc_center_penalty": raw_gc_center_penalty,
         "competing_pair_count": float(len(competing_pairs)),
+        "possible_non_target_pair_count": float(possible_non_target_pair_count),
     }
 
     messages = []

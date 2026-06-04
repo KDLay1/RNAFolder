@@ -114,6 +114,7 @@ def run_mc_search(
     max_invalid_pairs: int = 0,
     min_loop_length: int = 3,
     p_pair_mutation: float = 0.5,
+    p_asymmetric_pair_mutation: float = 0.0,
     lambda_target_pair: float = 1.0,
     lambda_target_type: float = 0.5,
     lambda_competing_pair: float = 1.0,
@@ -149,7 +150,11 @@ def run_mc_search(
             判断潜在非目标配对时使用的最小 loop 长度。
 
         p_pair_mutation:
-            发生 stem 配对突变的概率。
+            发生 stem 对称配对突变的概率。
+
+        p_asymmetric_pair_mutation:
+            发生 stem 单侧非对称突变的概率。
+            默认是 0，保持和旧版搜索完全兼容。
 
         lambda_target_pair:
             目标配对非法比例的权重。
@@ -188,6 +193,9 @@ def run_mc_search(
 
     if not 0.0 <= p_pair_mutation <= 1.0:
         raise ValueError("p_pair_mutation must be between 0 and 1.")
+
+    if not 0.0 <= p_asymmetric_pair_mutation <= 1.0:
+        raise ValueError("p_asymmetric_pair_mutation must be between 0 and 1.")
 
     rng = random.Random(rng_seed)
 
@@ -248,6 +256,7 @@ def run_mc_search(
             sequence=current_sequence,
             target_structure=target_structure,
             p_pair_mutation=p_pair_mutation,
+            p_asymmetric_pair_mutation=p_asymmetric_pair_mutation,
             rng=rng,
         )
 
@@ -327,6 +336,8 @@ def print_score_components(result: SimpleScoreResult) -> None:
     """
     打印 simple_score 的分项结果。
 
+    注意：
+        运行输出统一使用英文。
     """
     for key, value in result.components.items():
         print(f"  {key}: {value:.6f}")
@@ -335,6 +346,9 @@ def print_score_components(result: SimpleScoreResult) -> None:
 def print_mc_summary(result: MCSearchResult) -> None:
     """
     打印 Monte Carlo 搜索结果摘要。
+
+    注意：
+        运行输出统一使用英文。
     """
     acceptance_rate = result.accepted_moves / result.total_steps
 
@@ -378,13 +392,14 @@ if __name__ == "__main__":
 
     result = run_mc_search(
         target_structure=target_structure,
-        n_steps=10000,
+        n_steps=1000,
         temperature=0.01,
         gc_min=0.30,
         gc_max=0.75,
         max_invalid_pairs=0,
         min_loop_length=3,
         p_pair_mutation=0.5,
+        p_asymmetric_pair_mutation=0.0,
         lambda_target_pair=1.0,
         lambda_target_type=0.5,
         lambda_competing_pair=1.0,

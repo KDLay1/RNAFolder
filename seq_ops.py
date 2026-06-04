@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import random
 
 from simple_ck import parse_dot_bracket, simple_check
@@ -47,6 +49,19 @@ def build_pair_map(target_structure: str) -> dict[int, int]:
         pair_map[j] = i
 
     return pair_map
+
+
+def get_unpaired_positions(target_structure: str) -> list[int]:
+    """
+    返回目标结构中的非配对位置。
+    """
+    pair_map = build_pair_map(target_structure)
+    paired_positions = set(pair_map.keys())
+
+    return [
+        i for i in range(len(target_structure))
+        if i not in paired_positions
+    ]
 
 
 def generate_raw_sequence(target_structure: str, rng=random) -> str:
@@ -138,6 +153,9 @@ def mutate_unpaired_position(
     原来是 A，
     可以突变成 U/G/C 中的一个。
     """
+    if not unpaired_positions:
+        raise ValueError("No unpaired position found.")
+
     sequence_list = list(sequence)
 
     pos = rng.choice(unpaired_positions)
@@ -174,6 +192,9 @@ def mutate_paired_position(
         原来是 G-C
         可以变成 A-U、C-G、G-U 等。
     """
+    if not pair_map:
+        raise ValueError("No paired position found.")
+
     sequence_list = list(sequence)
 
     i = rng.choice(list(pair_map.keys()))
@@ -195,33 +216,110 @@ def mutate_paired_position(
     return "".join(sequence_list)
 
 
+def mutate_single_paired_base(
+    sequence: str,
+    pair_map: dict[int, int],
+    rng=random,
+) -> str:
+    """
+    随机突变 stem 区域中的单侧碱基。
+
+    这类突变故意不保证目标配对仍然合法。
+    它的作用是让第二层搜索可以经过“临时破坏配对”的中间态，
+    从而跳出第一层只能在合法配对之间替换的局部限制。
+
+    例如：
+        原来某一对是 G-C。
+        单侧突变可能把左侧 G 改成 A，得到 A-C。
+        这一步会被 simple_score 的 target_pair_penalty 惩罚，
+        但后续另一次突变可能把 C 改成 U，形成 A-U。
+    """
+    if not pair_map:
+        raise ValueError("No paired position found.")
+
+    sequence_list = list(sequence)
+
+    pos = rng.choice(list(pair_map.keys()))
+    old_base = sequence_list[pos]
+    candidate_bases = [base for base in BASES if base != old_base]
+
+    sequence_list[pos] = rng.choice(candidate_bases)
+
+    return "".join(sequence_list)
+
+
+def choose_weighted_action(
+    actions: list[tuple[str, float]],
+    rng=random,
+) -> str:
+    """
+    从带权重的动作列表中随机选择一个动作。
+
+    actions 中每个元素形如：
+        ("paired", 0.5)
+
+    权重不需要归一化，但必须至少有一个正权重。
+    """
+    positive_actions = [
+        (name, weight) for name, weight in actions
+        if weight > 0.0
+    ]
+
+    if not positive_actions:
+        raise ValueError("At least one mutation action must have positive weight.")
+
+    total_weight = sum(weight for _, weight in positive_actions)
+    threshold = rng.random() * total_weight
+
+    cumulative = 0.0
+
+    for name, weight in positive_actions:
+        cumulative += weight
+
+        if threshold <= cumulative:
+            return name
+
+    return positive_actions[-1][0]
+
+
 def mutate_sequence(
     sequence: str,
     target_structure: str,
     p_pair_mutation: float = 0.5,
+    p_asymmetric_pair_mutation: float = 0.0,
     rng=random,
 ) -> str:
     """
     对 RNA 序列做一次随机突变。
 
-    目前有两类突变：
+    目前有三类突变：
 
     第一类：
         突变非配对区域的一个碱基。
 
     第二类：
-        突变配对区域的一整对碱基。
+        对 stem 区域的一整对碱基做“对称突变”，
+        突变后仍然保持目标配对合法。
+
+    第三类：
+        对 stem 区域中的单侧碱基做“非对称突变”，
+        突变后可能临时破坏目标配对。
+        这类突变主要给第二层搜索使用。
 
     参数：
         p_pair_mutation:
-            做 stem 配对突变的概率。
+            对称 stem 配对突变的概率权重。
 
-            p_pair_mutation = 0.5 表示：
-                50% 概率改一个配对碱基对
-                50% 概率改一个非配对碱基
+        p_asymmetric_pair_mutation:
+            单侧 stem 突变的概率权重。
+            默认是 0，保持和旧版本完全兼容。
 
-    返回：
-        突变后的新序列。
+    说明：
+        当结构中同时存在 paired 和 unpaired 位置时，
+        非配对突变的权重为：
+            1 - p_pair_mutation - p_asymmetric_pair_mutation
+
+        因此这两个概率之和不能超过 1。
     """
     if len(sequence) != len(target_structure):
         raise ValueError(
@@ -229,14 +327,14 @@ def mutate_sequence(
             f"structure length = {len(target_structure)}"
         )
 
+    if not 0.0 <= p_pair_mutation <= 1.0:
+        raise ValueError("p_pair_mutation must be between 0 and 1.")
+
+    if not 0.0 <= p_asymmetric_pair_mutation <= 1.0:
+        raise ValueError("p_asymmetric_pair_mutation must be between 0 and 1.")
+
     pair_map = build_pair_map(target_structure)
-
-    paired_positions = set(pair_map.keys())
-
-    unpaired_positions = [
-        i for i in range(len(target_structure))
-        if i not in paired_positions
-    ]
+    unpaired_positions = get_unpaired_positions(target_structure)
 
     can_mutate_pair = len(pair_map) > 0
     can_mutate_unpaired = len(unpaired_positions) > 0
@@ -245,13 +343,45 @@ def mutate_sequence(
         raise ValueError("No mutable position found.")
 
     if can_mutate_pair and can_mutate_unpaired:
-        if rng.random() < p_pair_mutation:
-            return mutate_paired_position(sequence, pair_map, rng=rng)
-        else:
-            return mutate_unpaired_position(sequence, unpaired_positions, rng=rng)
+        unpaired_weight = 1.0 - p_pair_mutation - p_asymmetric_pair_mutation
 
-    if can_mutate_pair:
+        if unpaired_weight < 0.0:
+            raise ValueError(
+                "p_pair_mutation + p_asymmetric_pair_mutation must not exceed 1 "
+                "when both paired and unpaired positions exist."
+            )
+
+        action = choose_weighted_action(
+            actions=[
+                ("paired", p_pair_mutation),
+                ("asymmetric", p_asymmetric_pair_mutation),
+                ("unpaired", unpaired_weight),
+            ],
+            rng=rng,
+        )
+
+    elif can_mutate_pair:
+        # 如果没有 loop 区域，就只在 stem 区域突变。
+        # 这里把两个 stem 权重归一化使用。
+        if p_pair_mutation == 0.0 and p_asymmetric_pair_mutation == 0.0:
+            action = "paired"
+        else:
+            action = choose_weighted_action(
+                actions=[
+                    ("paired", p_pair_mutation),
+                    ("asymmetric", p_asymmetric_pair_mutation),
+                ],
+                rng=rng,
+            )
+
+    else:
+        action = "unpaired"
+
+    if action == "paired":
         return mutate_paired_position(sequence, pair_map, rng=rng)
+
+    if action == "asymmetric":
+        return mutate_single_paired_base(sequence, pair_map, rng=rng)
 
     return mutate_unpaired_position(sequence, unpaired_positions, rng=rng)
 
@@ -278,7 +408,8 @@ if __name__ == "__main__":
         new_sequence = mutate_sequence(
             sequence=sequence,
             target_structure=target_structure,
-            p_pair_mutation=0.5,
+            p_pair_mutation=0.45,
+            p_asymmetric_pair_mutation=0.20,
             rng=rng,
         )
 
